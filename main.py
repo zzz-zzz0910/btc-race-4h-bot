@@ -52,6 +52,10 @@ protocol-correct port of the v2 strategy:
     rejected (after_end); harmless, so no special-casing.
   - Exit 0 on "done".
 
+Strategy -- tranche scalp (v8v parameters, see IMPROVEMENT_V8.md):
+  v8v = v7a ($110 tranches) + per-tranche hard stop (no sell-all) +
+  TP 120 bps + time stop 150 bars. Official dev replay +$14.08.
+
 Strategy -- tranche scalp (v4 parameters, see IMPROVEMENT_V4.md):
   The race needs >= 20 trades of >= $100 in 4 hours (240 bars), while
   the dev gate needs net PnL > $0 after ~15 bps round-trip costs on a
@@ -115,9 +119,9 @@ import sys
 
 SYMBOL = "CBBTC"
 
-EMA_FAST = 9
-EMA_SLOW = 21
-MEAN_WIN = 30
+EMA_FAST = 3
+EMA_SLOW = 12
+MEAN_WIN = 40
 REGIME_WIN = 30
 RSI_WIN = 14
 VOL_WIN = 20
@@ -137,14 +141,14 @@ DIP_RSI_HI = 45
 DIP_5MIN_MIN_BPS = 0
 DIP_REGIME_MIN_BPS = -100
 
-TRANCHE_UNITS = 100_000_000  # $100 buy notional, = min notional
+TRANCHE_UNITS = 110_000_000  # $110 buy notional: worth $109.56 after the 4bp buy fee, so per-tranche sells clear the $100 min-notional down to -872 bps instead of +40 bps (v4 bug: $100 tranche is worth $99.60 at entry, so every exit below +40bps liquidated the WHOLE position via the min-notional fallback)
 MAX_TRANCHES = 10
-TP_BPS = 100
+TP_BPS = 160
 TP_SPIKE_BPS = 140
 TRAIL_ARM_BPS = 30
 TRAIL_GIVEBACK_BPS = 15
 STOP_BPS = 70
-TIME_STOP_BARS = 90
+TIME_STOP_BARS = 150
 COOLDOWN_BARS = 1
 KILL_DD_BPS = 800
 MAX_SLIPPAGE_BPS = 100
@@ -323,9 +327,10 @@ class Bot:
 
         # ---- exits first ----
         if self.tranches:
-            avg = self._avg_entry()
-            if avg and _bps(close - avg, avg) <= -STOP_BPS:
-                return sell_all()
+            # per-tranche hard stop (v8): a $110 tranche at -70bps is still
+            # worth ~$109 > $100 min-notional, so sell just that tranche
+            # instead of liquidating the whole book (v4/v7a sell-all leak).
+            pass
             # NOTE: the v1/v2 trend-break exit (sell all when close < EMA21
             # and 5-min return < -20 bps) was REMOVED in v3. On the official
             # dev window it was the biggest leak: 49 tranches closed by
@@ -336,6 +341,8 @@ class Bot:
             # the 8% kill switch remain as exits. See IMPROVEMENT.md.
             for t in list(self.tranches):
                 pnl = _bps(close - t["entry_price"], t["entry_price"])
+                if pnl <= -STOP_BPS:
+                    return sell_tranche(t)
                 giveback = (_bps(t["peak_price"] - close, t["peak_price"])
                             if t["peak_price"] else 0)
                 if pnl >= t.get("tp_bps", TP_BPS):
